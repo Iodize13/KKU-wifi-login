@@ -1,0 +1,20 @@
+#!/bin/sh
+# Join the campus SSID via NetworkManager unless already on a kku-wifi*
+# network. Authentication is a separate step: run KKU-wifi-login after.
+
+SSID="${KKU_SSID:-kku-wifi}"
+
+command -v nmcli >/dev/null 2>&1 || { echo "nmcli not found" >&2; exit 1; }
+[ "$(nmcli -t -f RUNNING general 2>/dev/null)" = "running" ] \
+  || { echo "NetworkManager is not running" >&2; exit 1; }
+
+if nmcli -t -f ACTIVE,SSID device wifi list --rescan no 2>/dev/null | grep -q '^yes:kku-wifi'; then
+  echo "Already on kku-wifi"
+  exit 0
+fi
+
+echo "Connecting to $SSID via NetworkManager..."
+nmcli connection up id "$SSID" >/dev/null 2>&1 \
+  || nmcli device wifi connect "$SSID" >/dev/null 2>&1 \
+  || { echo "Could not connect to $SSID" >&2; exit 1; }
+echo "Connected to $SSID"

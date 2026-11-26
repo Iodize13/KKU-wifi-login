@@ -7,9 +7,14 @@
 # internet -- so ask the portal which one owns us instead of guessing,
 # and confirm we really got online before declaring success.
 
-USERNAME="${KKU_USERNAME:-YOUR_NAME}"
-PASSWORD="${KKU_PASSWORD:-YOUR_PASSWORD}"
-SSID="${KKU_SSID:-kku-wifi}"
+# Credentials come from the environment or from a sourced file, so the
+# scheduled run (which has no interactive shell env) can find them.
+CREDENTIALS_FILE="${KKU_CREDENTIALS_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/kku-wifi-login/credentials}"
+if [ -z "$KKU_USERNAME" ] && [ -r "$CREDENTIALS_FILE" ]; then
+  . "$CREDENTIALS_FILE"
+fi
+USERNAME="$KKU_USERNAME"
+PASSWORD="$KKU_PASSWORD"
 
 # Known NAC controllers run nac01 through nac15. Only used as a fallback
 # when the portal redirect does not name one.
@@ -30,20 +35,8 @@ STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}"
 STATE_FILE="$STATE_DIR/kku-wifi-login-last-nac"
 mkdir -p "$STATE_DIR" 2>/dev/null
 
-# On NetworkManager machines, join the campus SSID first unless already
-# on a kku-wifi* network. Other setups are left alone.
-nm_connect() {
-  command -v nmcli >/dev/null 2>&1 || return 0
-  [ "$(nmcli -t -f RUNNING general 2>/dev/null)" = "running" ] || return 0
-
-  if nmcli -t -f ACTIVE,SSID device wifi list --rescan no 2>/dev/null | grep -q '^yes:kku-wifi'; then
-    return 0
-  fi
-
-  echo "Connecting to $SSID via NetworkManager..."
-  nmcli connection up id "$SSID" >/dev/null 2>&1 \
-    || nmcli device wifi connect "$SSID" >/dev/null 2>&1 \
-    || echo "Could not connect to $SSID, trying current network anyway" >&2
+log() {
+  echo "$(date '+%Y-%m-%d %H:%M:%S') $*"
 }
 
 iface() {
@@ -74,7 +67,7 @@ try_login() {
   NAS_HOST="$1"
   NAS_IP=$(resolve "$NAS_HOST")
   if [ -z "$NAS_IP" ]; then
-    echo "  $NAS_HOST: cannot resolve, skipping"
+    log "  $NAS_HOST: cannot resolve, skipping"
     return 1
   fi
 
@@ -87,45 +80,56 @@ try_login() {
     -d "dst=http://google.com")
 
   if [ -z "$RESPONSE" ]; then
-    echo "  $NAS_HOST ($NAS_IP): unreachable, skipping"
+    log "  $NAS_HOST ($NAS_IP): unreachable, skipping"
     return 1
   fi
 
   CODE=$(echo "$RESPONSE" | grep -o "ResponseCode>[0-9]*" | grep -o "[0-9]*" | head -1)
 
   if [ "$CODE" != "50" ]; then
-    echo "  $NAS_HOST ($NAS_IP): auth failed (ResponseCode: $CODE)"
+    log "  $NAS_HOST ($NAS_IP): auth failed (ResponseCode: $CODE)"
     return 1
   fi
 
   # Credentials are fine on every controller, so an accepted login only
   # counts if this is the one actually gating our traffic.
   if ! online; then
-    echo "  $NAS_HOST ($NAS_IP): accepted login but still no internet, wrong controller"
+    log "  $NAS_HOST ($NAS_IP): accepted login but still no internet, wrong controller"
     return 1
   fi
 
-  echo "Authenticated successfully via $NAS_HOST ($NAS_IP)"
+  log "Authenticated successfully via $NAS_HOST ($NAS_IP)"
   echo "$NAS_HOST" > "$STATE_FILE" 2>/dev/null
   return 0
 }
 
-nm_connect
+# Only campus wifi sits behind the portal. Anywhere else, sweeping all
+# fifteen controllers would just burn timeouts on every scheduled run.
+if command -v nmcli >/dev/null 2>&1 \
+  && ! nmcli -t -f ACTIVE,SSID device wifi list --rescan no 2>/dev/null | grep -q '^yes:kku-wifi'; then
+  log "Not on kku-wifi, nothing to do"
+  exit 0
+fi
+
+if [ -z "$USERNAME" ] || [ -z "$PASSWORD" ]; then
+  log "No credentials: set KKU_USERNAME/KKU_PASSWORD or create $CREDENTIALS_FILE" >&2
+  exit 1
+fi
 
 IFACE=$(iface)
 if [ -z "$IFACE" ]; then
-  echo "Could not determine active network interface" >&2
+  log "Could not determine active network interface" >&2
   exit 1
 fi
 
 if online; then
-  echo "Already authenticated"
+  log "Already authenticated"
   exit 0
 fi
 
 PORTAL_NAS_HOST=$(detect_nas_host)
 if [ -n "$PORTAL_NAS_HOST" ]; then
-  echo "Portal redirected us to $PORTAL_NAS_HOST"
+  log "Portal redirected us to $PORTAL_NAS_HOST"
   try_login "$PORTAL_NAS_HOST" && exit 0
 fi
 
@@ -146,5 +150,5 @@ for NAS_HOST in $NAS_HOSTS; do
   fi
 done
 
-echo "Auth failed at all known locations ($NAS_HOSTS)" >&2
+log "Auth failed at all known locations ($NAS_HOSTS)" >&2
 exit 1

@@ -1,0 +1,3 @@
+# Install with: (crontab -l 2>/dev/null; cat kku-wifi-login.cron) | crontab -
+# cron runs with a bare environment, so name the credentials file explicitly.
+*/5 * * * * KKU_CREDENTIALS_FILE="$HOME/kku-wifi-login/credentials" "$HOME/.local/bin/KKU-wifi-login" >> "$HOME/.local/state/kku-wifi-login.log" 2>&1
